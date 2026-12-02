@@ -1083,11 +1083,11 @@ async function renderRanksIns(){
   renderRanks([],RK.st);
 }
 function render(){const rows=cur();syncFilters();renderHeader(rows);renderCkKpis(rows);renderKPIs(rows);if(!INS())renderRanks(rows);else renderRanksIns();renderOc(rows);renderCharts(rows);renderTable()}
-function load(rows,src){
+function load(rows,src,manter){
   const d=prepare(rows);if(!d.length){toast('Nenhum registro válido encontrado no arquivo.');return false}
   DATA=d;SOURCE=src;const ce=DATA.map(r=>r.criadaEm).filter(Boolean);SOURCE.lastCreated=ce.length?new Date(Math.max(...ce)):null;
   if(!SOURCE.updated)SOURCE.updated=SOURCE.lastCreated;
-  for(const k in F)F[k]='';scope='';search='';sortK='dataFalta';sortD=-1;$('#tSearch').value='';for(const k in colF)colF[k]='';page=0;
+  if(!manter){for(const k in F)F[k]='';scope='';search='';sortK='dataFalta';sortD=-1;$('#tSearch').value='';for(const k in colF)colF[k]=''}page=0;
   buildFilters();buildTableHead();renderDQ();render();return true;
 }
 
@@ -1152,9 +1152,10 @@ document.addEventListener('click',e=>{if(!pMenu.hidden&&!pMenu.contains(e.target
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu()});
 addEventListener('resize',closeMenu);addEventListener('scroll',closeMenu,{passive:true});
 function showGate(msg,err){gate.hidden=false;gmsg(msg,err);papel=null;setProfile('');$('#btnRefresh').hidden=true}
-async function fetchBase(){
+async function fetchBase(auto){
   RK={key:null,st:null,pend:null};
-  setTag('Carregando dados…');
+  if(!auto)setTag('Carregando dados…');
+  VERSAO=await lerVersao();
   /* instrutor: o banco (RLS) só devolve as faltas com "Criada por" = nome do instrutor; o id_falta é o identificador estável */
   const ins=INS(),sel=ins?COLS_DB+',id_falta':COLS_DB;
   const rows=[];let total=null;for(let i=0;;){const{data,error,count}=await sb.from('faltas').select(sel,i===0?{count:'exact'}:undefined).order('id').range(i,i+999);if(error)throw error;if(i===0)total=count;if(!data.length)break;rows.push(...data);i+=data.length;if(total!=null&&rows.length>=total)break}
@@ -1168,8 +1169,8 @@ async function fetchBase(){
     setTag(`Nenhuma falta com “Criada por” = ${MEU_USUARIO}${MEU_NOME.trim()?' ou '+MEU_NOME.replace(/\s+/g,' ').trim():''} na base atual.`);return}
   if(!rows.length){DATA=[];setTag('A base ainda está vazia.'+(papel==='admin'?' Use “Carregar dados”.':' Peça a um administrador para publicá-la.'));toast('Nenhum registro na base.');return}
   let inat=0;if(!ins){const{count}=await sb.from('instrutores_status').select('chave',{count:'exact',head:true}).eq('ativo',false);inat=count||0}
-  load(rows,{sample:false,updated:c?new Date(c.carregado_em):null,by:c?.carregado_por||'',name:`Supabase${c?.arquivo?' · '+c.arquivo:''}`,inat});
-  toast(`${nf.format(DATA.length)} faltas carregadas do Supabase.`);
+  load(rows,{sample:false,updated:c?new Date(c.carregado_em):null,by:c?.carregado_por||'',name:`Supabase${c?.arquivo?' · '+c.arquivo:''}`,inat},auto);
+  toast(auto?'Painel atualizado: um administrador alterou os instrutores ativos ou a base.':`${nf.format(DATA.length)} faltas carregadas do Supabase.`);
 }
 async function afterLogin(session){
   const email=session.user.email||'';
@@ -1248,7 +1249,7 @@ async function admLoad(){
   try{const{usuarios}=await admCall({acao:'listar'});admUsers=usuarios;
     const fd=v=>v?new Date(v).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'}):'nunca';
     t.innerHTML='<thead><tr><th>Usuário</th><th>Nome</th><th>Papel</th><th>Situação</th><th>Último acesso</th><th>Ações</th></tr></thead><tbody>'+
-    usuarios.map(u=>{const me=u.user_id===admMe;return `<tr class="${u.ativo?'':'off'}" data-id="${esc(u.user_id)}" data-u="${esc(u.usuario)}" data-nome="${esc(u.nome||'')}">
+    usuarios.map(u=>{const me=u.user_id===admMe;return `<tr class="${u.ativo?'':'off'}" data-id="${esc(u.user_id)}" data-u="${esc(u.usuario)}" data-nome="${esc(u.nome||'')}" data-papel="${esc(u.papel)}">
       <td><b>${esc(u.usuario)}</b>${me?' <span class="badge b-o">você</span>':''}</td><td>${esc(u.nome||'—')}</td>
       <td>${u.papel==='admin'?'<span class="badge b-o">Administrador</span>':'<span class="badge b-i">Instrutor</span>'}</td>
       <td>${u.ativo?'<span class="badge b-ok">Ativo</span>':'<span class="badge b-n">Desativado</span>'}</td><td>${fd(u.ultimo_acesso)}</td>
@@ -1256,7 +1257,10 @@ async function admLoad(){
   }catch(e){t.innerHTML='';admMsg('Erro ao carregar usuários: '+e.message,true)}
 }
 $('#btnAdmin').addEventListener('click',async()=>{closeMenu();if(!isAdmin())return;const{data}=await sb.auth.getSession();admMe=data.session?.user.id;admMsg('');dlgA.showModal();admLoad()});
-$('#admClose').addEventListener('click',()=>dlgA.close());
+let admMudou=false;
+async function admFechar(){dlgA.close();if(admMudou){admMudou=false;try{await fetchBase()}catch(err){toast('Erro ao atualizar: '+err.message)}}}
+$('#admClose').addEventListener('click',admFechar);
+dlgA.addEventListener('cancel',e=>{e.preventDefault();admFechar()});
 
 /* ---------- instrutores ativos / inativos (admin) ---------- */
 const dlgI=$('#dlgInstr');let INSTR=[],insMudou=false,insF='';
@@ -1302,9 +1306,9 @@ $('#admTable').addEventListener('click',async e=>{const btn=e.target.closest('bu
   else if(a==='nome'){const n=prompt(`Nome de ${u} (exibição):`,tr.dataset.nome);if(n===null)return;body={acao:'atualizar',user_id:id,nome:n.trim()}}
   else if(a==='senha'){const s=prompt(`Nova senha para ${u} (mínimo 6 caracteres):`);if(!s)return;body={acao:'senha',user_id:id,senha:s}}
   else if(a==='papel'){if(!confirm(`Alterar o papel de ${u} para ${btn.dataset.v==='admin'?'administrador':'instrutor'}?`))return;body={acao:'atualizar',user_id:id,papel:btn.dataset.v}}
-  else if(a==='ativo'){const on=btn.dataset.v==='1';if(!confirm(`${on?'Reativar':'Desativar'} o acesso de ${u}?`))return;body={acao:'atualizar',user_id:id,ativo:on}}
+  else if(a==='ativo'){const on=btn.dataset.v==='1';if(!confirm(`${on?'Reativar':'Desativar'} o acesso de ${u}?`+(tr.dataset.papel==='instrutor'?(on?' O instrutor volta a contar no painel e nos pódios.':' O instrutor também fica inativo: as faltas dele saem do painel e dos pódios para todos.'):'')))return;body={acao:'atualizar',user_id:id,ativo:on}}
   else if(a==='excluir'){if(!confirm(`Excluir definitivamente o acesso de ${u}? Isso não pode ser desfeito.`))return;body={acao:'excluir',user_id:id}}
-  btn.disabled=true;try{await admCall(body);admMsg(a==='senha'?`Senha de ${u} alterada.`:a==='usuario'?`Usuário alterado para ${body.usuario}. O login passa a ser ${body.usuario}.`:'Alteração salva.');admLoad()}catch(err){admMsg(err.message,true);btn.disabled=false}});
+  btn.disabled=true;try{await admCall(body);if(a==='ativo'||a==='usuario'||a==='nome'||a==='papel'||a==='excluir')admMudou=true;admMsg(a==='senha'?`Senha de ${u} alterada.`:a==='usuario'?`Usuário alterado para ${body.usuario}. O login passa a ser ${body.usuario}.`:'Alteração salva.');admLoad()}catch(err){admMsg(err.message,true);btn.disabled=false}});
 
 /* ---------- criar acessos em lote para cada "Criada por" (admin) ---------- */
 const slug=v=>String(v).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
@@ -1356,6 +1360,17 @@ async function loteCriar(){
   admMsg(`${ok} acesso(s) criado(s).`+(falhas.length?` Não foi possível criar ${falhas.length}: ${falhas.join(' · ')}`:''),!!falhas.length);
   await admLoad();$('#lotePrev').click();
 }
+
+/* ---------- atualização automática para todos ---------- */
+let VERSAO=null;
+async function lerVersao(){if(!sb||!papel)return null;const{data,error}=await sb.rpc('painel_versao');return error?null:data}
+async function checarVersao(){
+  if(!sb||!papel||document.hidden||document.querySelector('dialog[open]'))return;
+  const v=await lerVersao();if(v==null||VERSAO==null||v===VERSAO)return;
+  try{await fetchBase(true)}catch(e){}
+}
+setInterval(checarVersao,60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checarVersao()});
 
 if(typeof Chart!=='undefined'){Chart.defaults.font.family=getComputedStyle(document.body).fontFamily}
 if(!sb){showGate(typeof supabase==='undefined'?'Não foi possível carregar a biblioteca do Supabase. Verifique a conexão.':'Painel ainda não configurado: preencha SUPABASE_KEY no início do script.',true);$('#loginForm').querySelectorAll('input,#lgBtn').forEach(x=>x.disabled=true)}
